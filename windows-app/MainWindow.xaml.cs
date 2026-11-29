@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
     internal readonly ObservableCollection<AppItem> apps = new();
     internal readonly ObservableCollection<PickItem> folders = new();
+    ICollectionView? appsView;
     CancellationTokenSource? cts;
     CancellationToken ct;
     string? serial;
@@ -53,8 +55,6 @@ public partial class MainWindow : Window
     bool busy;
     bool ready;
 
-    /// وقتی پنجره‌ی انتخاب برنامه‌های بکاپ باز است، این را برای به‌روز نگه‌داشتن شمارنده‌اش ست می‌کند.
-    internal Action? OnAppsChanged;
     internal string? DeviceDesc => deviceDesc;
 
     static string T(string key, params object[] a) => Loc.T(key, a);
@@ -63,6 +63,19 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Loc.Load();
+
+        AppList.ItemsSource = apps;
+        appsView = CollectionViewSource.GetDefaultView(apps);
+        appsView.Filter = o =>
+        {
+            var a = (AppItem)o;
+            bool isSystem = a.Kind == 1;
+            if (isSystem ? ShowSystemChk.IsChecked != true : ShowUserChk.IsChecked != true) return false;
+            var t = SearchBox.Text.Trim();
+            if (t.Length == 0) return true;
+            return a.Name.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                   a.Package.Contains(t, StringComparison.OrdinalIgnoreCase);
+        };
 
         FolderBox.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         LangBox.SelectedIndex = Loc.Persian ? 1 : 0;
@@ -90,17 +103,33 @@ public partial class MainWindow : Window
         Title = T("title") + " v" + Updater.Current.ToString(3);
         LangLabel.Text = T("language");
         UpdateBtn.Content = T("btn_update");
-        ManageAppsBtn.Content = T("btn_manage_apps");
         AboutBtn.Content = T("btn_about");
         InfoBtn.Content = T("btn_info");
         GrpSummary.Header = T("grp_phone_summary");
+        GrpApps.Header = T("grp_apps");
+        LoadAppsBtn.Content = T("btn_load_apps");
+        InstallFolderBtn.Content = T("btn_install_folder");
+        UninstallBtn.Content = T("btn_uninstall");
+        SelAllBtn.Content = T("btn_sel_all");
+        SelNoneBtn.Content = T("btn_sel_none");
+        ShowUserChk.Content = T("show_user");
+        ShowSystemChk.Content = T("show_system");
+        SearchLabel.Text = T("search");
+        if (AppList.View is GridView gv && gv.Columns.Count >= 5)
+        {
+            gv.Columns[1].Header = T("col_name");
+            gv.Columns[2].Header = T("col_pkg");
+            gv.Columns[3].Header = T("col_type");
+            gv.Columns[4].Header = T("col_size");
+        }
         FolderLabel.Text = T("folder");
         BrowseBtn.Content = T("browse");
         BackupBtn.Content = T("btn_backup");
         RestoreBtn.Content = T("btn_restore");
+        TransferBtn.Content = T("btn_transfer");
         CancelBtn.Content = T("btn_cancel");
         OpenFolderBtn.Content = T("btn_open_folder");
-        TransferBtn.Content = T("btn_transfer");
+        UpdateAppCount();
         RenderSummary();
         RenderDevice();
     }
@@ -155,7 +184,7 @@ public partial class MainWindow : Window
     void SetButtons(bool enabled)
     {
         BackupBtn.IsEnabled = RestoreBtn.IsEnabled = InfoBtn.IsEnabled = TransferBtn.IsEnabled =
-            ManageAppsBtn.IsEnabled = enabled;
+            LoadAppsBtn.IsEnabled = InstallFolderBtn.IsEnabled = UninstallBtn.IsEnabled = enabled;
     }
 
     void SetProgress(int value, int max, string text)
@@ -191,12 +220,6 @@ public partial class MainWindow : Window
     }
 
     void About_Click(object sender, RoutedEventArgs e) => new AboutWindow { Owner = this }.ShowDialog();
-
-    void ManageApps_Click(object sender, RoutedEventArgs e)
-    {
-        if (busy || devState != 2) return;
-        new AppsManagerWindow(this, apps) { Owner = this }.ShowDialog();
-    }
 
     void Cancel_Click(object sender, RoutedEventArgs e)
     {
@@ -276,7 +299,25 @@ public partial class MainWindow : Window
         RenderSummary();
     }
 
-    // ---------------- app list (loading from phone; UI lives in BackupWindow) ----------------
+    // ---------------- app list ----------------
+
+    void UpdateAppCount() => AppCountText.Text = T("apps_selected", apps.Count(a => a.IsSelected), apps.Count);
+
+    void Filter_Changed(object sender, RoutedEventArgs e) => appsView?.Refresh();
+    void Search_Changed(object sender, TextChangedEventArgs e) => appsView?.Refresh();
+
+    void SetVisibleSelection(bool value)
+    {
+        if (appsView == null) return;
+        foreach (var a in appsView.Cast<AppItem>().ToList()) a.IsSelected = value;
+        UpdateAppCount();
+    }
+    void SelAll_Click(object sender, RoutedEventArgs e) => SetVisibleSelection(true);
+    void SelNone_Click(object sender, RoutedEventArgs e) => SetVisibleSelection(false);
+
+    async void LoadApps_Click(object sender, RoutedEventArgs e) => await RunSafe(LoadApps);
+    async void Uninstall_Click(object sender, RoutedEventArgs e) => await RunSafe(UninstallSelectedApps);
+    async void InstallFolder_Click(object sender, RoutedEventArgs e) => await RunSafe(InstallFromFolder);
 
     internal async Task LoadApps()
     {
@@ -298,16 +339,16 @@ public partial class MainWindow : Window
                     Kind = n["k"]?.GetValue<int>() ?? 0,
                     Paths = n["f"]!.AsArray().Select(x => x!.GetValue<string>()).ToList()
                 };
-                item.PropertyChanged += (_, _) => OnAppsChanged?.Invoke();
+                item.PropertyChanged += (_, _) => UpdateAppCount();
                 apps.Add(item);
             }
-            OnAppsChanged?.Invoke();
+            UpdateAppCount();
             Log(T("apps_loaded", apps.Count));
         }
         finally { await h.StopAsync(); }
     }
 
-    // ---------------- media folders (read from phone; UI lives in BackupWindow) ----------------
+    // ---------------- media folders (read from phone; used by BackupWindow) ----------------
 
     static IEnumerable<string> ParseDirs(string output)
     {
@@ -383,7 +424,7 @@ public partial class MainWindow : Window
                 deviceDesc = $"{model} (Android {ver})";
                 Log(T("device_found", deviceDesc));
                 apps.Clear();
-                OnAppsChanged?.Invoke();
+                UpdateAppCount();
                 summaryLine = null;
             }
             devState = 2;
@@ -454,154 +495,6 @@ public partial class MainWindow : Window
         var dlg = new BackupWindow(this, apps, folders, forTransfer: true) { Owner = this };
         if (dlg.ShowDialog() != true) return;
         await RunSafe(() => DoTransfer(dlg.DoApps, dlg.DoMedia, dlg.DoContacts, dlg.DoSms));
-    }
-
-    /// بکاپ از گوشی فعلی را در یک پوشه‌ی موقت می‌گیرد، منتظر وصل‌شدن گوشی دوم می‌ماند،
-    /// و همان را مستقیم (بدون پرسیدن دوباره) روی گوشی دوم بازیابی می‌کند.
-    async Task DoTransfer(bool doApps, bool media, bool contacts, bool sms)
-    {
-        if (!(doApps || media || contacts || sms)) { Log(T("select_one")); return; }
-
-        var sourceSerial = serial!;
-        var sourceDesc = deviceDesc ?? "";
-        var tempRoot = Path.Combine(Path.GetTempPath(), "PhoneBackup_Transfer_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempRoot);
-        bool cleanTemp = true;
-        try
-        {
-            Log(T("transfer_backup_from", sourceDesc));
-
-            if (contacts || sms)
-            {
-                using var h = await ConnectHelper(false);
-                if (h == null) Log(T("skip_contacts_sms"));
-                else
-                {
-                    try
-                    {
-                        if (contacts)
-                        {
-                            Log(T("backing_contacts"));
-                            var list = await h.Stream("get_contacts", (i, n) => SetProgress(i, n, T("list_progress", T("contacts"), i, n)));
-                            SaveList(Path.Combine(tempRoot, "contacts.json"), list);
-                            Log(T("contacts_saved", list.Count));
-                        }
-                        if (sms)
-                        {
-                            Log(T("backing_sms"));
-                            var list = await h.Stream("get_sms", (i, n) => SetProgress(i, n, T("list_progress", T("sms"), i, n)));
-                            SaveList(Path.Combine(tempRoot, "sms.json"), list);
-                            Log(T("sms_saved", list.Count));
-                        }
-                    }
-                    finally { await h.StopAsync(); }
-                }
-            }
-            if (doApps)
-            {
-                var selected = apps.Where(a => a.IsSelected).ToList();
-                if (selected.Count == 0) Log(T("apps_none_selected"));
-                else await BackupApps(tempRoot, selected);
-            }
-            if (media) await BackupMedia(tempRoot);
-            Log(T("transfer_backup_done"));
-
-            var targetSerial = await WaitForSecondPhone(sourceSerial);
-
-            serial = targetSerial;
-            apps.Clear();
-            OnAppsChanged?.Invoke();
-            var model = (await adb.RunOn(targetSerial, "shell", "getprop", "ro.product.model")).Output.Trim();
-            var ver = (await adb.RunOn(targetSerial, "shell", "getprop", "ro.build.version.release")).Output.Trim();
-            deviceModel = model;
-            deviceDesc = $"{model} (Android {ver})";
-            devState = 2;
-            RenderDevice();
-            Log(T("transfer_restoring_to", deviceDesc));
-            try { await LoadMediaFolders(); } catch { }
-            await RefreshSummary(targetSerial);
-
-            await RestoreAllFromFolder(tempRoot);
-            Log(T("transfer_done"));
-        }
-        catch
-        {
-            cleanTemp = false;
-            Log(T("transfer_kept_backup", tempRoot));
-            throw;
-        }
-        finally
-        {
-            if (cleanTemp) { try { Directory.Delete(tempRoot, true); } catch { } }
-        }
-    }
-
-    /// منتظر می‌ماند تا گوشیِ دیگری (با سریال متفاوت از گوشی اول) وصل و تأیید شود.
-    async Task<string> WaitForSecondPhone(string excludeSerial)
-    {
-        Log(T("transfer_disconnect_first"));
-        bool warnedUnauth = false;
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(1500, ct);
-            string output;
-            try { output = (await adb.Run("devices")).Output; } catch { continue; }
-
-            string? found = null, unauth = null;
-            foreach (var raw in output.Split('\n'))
-            {
-                var line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith("*") || line.StartsWith("List of")) continue;
-                var parts = line.Split(new[] { '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 2 || parts[0] == excludeSerial) continue;
-                if (parts[1] == "device") found ??= parts[0];
-                else if (parts[1] == "unauthorized") unauth ??= parts[0];
-            }
-            if (found != null) return found;
-            if (unauth != null && !warnedUnauth)
-            {
-                warnedUnauth = true;
-                Log(T("transfer_second_unauth"));
-            }
-        }
-    }
-
-    /// همان‌چیزهایی که در پوشه‌ی بکاپ هست را، بدون باز کردن پنجره‌ی انتخاب، مستقیم بازیابی می‌کند.
-    async Task RestoreAllFromFolder(string root)
-    {
-        var appsDir = Path.Combine(root, "apps");
-        var mediaDir = Path.Combine(root, "media");
-        bool hasC = File.Exists(Path.Combine(root, "contacts.json"));
-        bool hasS = File.Exists(Path.Combine(root, "sms.json"));
-
-        var appFiles = Directory.Exists(appsDir)
-            ? Directory.GetFiles(appsDir)
-                .Where(x => x.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) || x.EndsWith(".apks", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(x => Path.GetFileName(x), StringComparer.OrdinalIgnoreCase).ToList()
-            : new List<string>();
-        var mediaFolders = BackupMediaFolders(mediaDir);
-
-        if (hasC || hasS)
-        {
-            using var h = await ConnectHelper(false);
-            if (h == null)
-            {
-                Log(T("skip_contacts_sms"));
-                await PushForManualRestore(hasC ? Path.Combine(root, "contacts.json") : null, hasS ? Path.Combine(root, "sms.json") : null);
-            }
-            else
-            {
-                try
-                {
-                    if (hasC) await RestoreList(h, Path.Combine(root, "contacts.json"), "put_contacts", 200, T("contacts"));
-                    if (hasS) await RestoreSms(h, Path.Combine(root, "sms.json"));
-                }
-                finally { await h.StopAsync(); }
-            }
-        }
-        if (appFiles.Count > 0) await RestoreApps(appFiles);
-        if (mediaFolders.Count > 0) await RestoreMedia(mediaDir, mediaFolders);
     }
 
     static void PullLine(Action<string> log, string l)
@@ -1148,7 +1041,7 @@ public partial class MainWindow : Window
         await adb.RunOn(serial!, "shell", "am", "start", "-a", "android.settings.MANAGE_DEFAULT_APPS_SETTINGS");
     }
 
-    // ---------------- uninstall / install-from-folder / open folder (invoked from BackupWindow) ----------------
+    // ---------------- uninstall / install-from-folder / open folder ----------------
 
     internal async Task UninstallSelectedApps()
     {
@@ -1170,6 +1063,7 @@ public partial class MainWindow : Window
         int done = 0, bad = 0, i = 0;
         foreach (var app in sel)
         {
+            ct.ThrowIfCancellationRequested();
             i++;
             SetProgress(i, sel.Count, T("apps_progress", i, sel.Count, app.Name));
             if (Protected.Contains(app.Package)) { bad++; Log(T("uninstall_protected", app.Package)); continue; }
@@ -1186,7 +1080,7 @@ public partial class MainWindow : Window
                 Log(T("uninstall_fail", app.Name, r.Output.Trim().Replace("\r", "").Replace("\n", " ")));
             }
         }
-        OnAppsChanged?.Invoke();
+        UpdateAppCount();
         Log(T("uninstall_done", done, bad));
     }
 
@@ -1221,5 +1115,155 @@ public partial class MainWindow : Window
         var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
         psi.ArgumentList.Add(path);
         Process.Start(psi);
+    }
+
+    // ---------------- phone-to-phone transfer ----------------
+
+    /// بکاپ از گوشی فعلی را در یک پوشه‌ی موقت می‌گیرد، منتظر وصل‌شدن گوشی دوم می‌ماند،
+    /// و همان را مستقیم (بدون پرسیدن دوباره) روی گوشی دوم بازیابی می‌کند.
+    async Task DoTransfer(bool doApps, bool media, bool contacts, bool sms)
+    {
+        if (!(doApps || media || contacts || sms)) { Log(T("select_one")); return; }
+
+        var sourceSerial = serial!;
+        var sourceDesc = deviceDesc ?? "";
+        var tempRoot = Path.Combine(Path.GetTempPath(), "PhoneBackup_Transfer_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        bool cleanTemp = true;
+        try
+        {
+            Log(T("transfer_backup_from", sourceDesc));
+
+            if (contacts || sms)
+            {
+                using var h = await ConnectHelper(false);
+                if (h == null) Log(T("skip_contacts_sms"));
+                else
+                {
+                    try
+                    {
+                        if (contacts)
+                        {
+                            Log(T("backing_contacts"));
+                            var list = await h.Stream("get_contacts", (i, n) => SetProgress(i, n, T("list_progress", T("contacts"), i, n)));
+                            SaveList(Path.Combine(tempRoot, "contacts.json"), list);
+                            Log(T("contacts_saved", list.Count));
+                        }
+                        if (sms)
+                        {
+                            Log(T("backing_sms"));
+                            var list = await h.Stream("get_sms", (i, n) => SetProgress(i, n, T("list_progress", T("sms"), i, n)));
+                            SaveList(Path.Combine(tempRoot, "sms.json"), list);
+                            Log(T("sms_saved", list.Count));
+                        }
+                    }
+                    finally { await h.StopAsync(); }
+                }
+            }
+            if (doApps)
+            {
+                var selected = apps.Where(a => a.IsSelected).ToList();
+                if (selected.Count == 0) Log(T("apps_none_selected"));
+                else await BackupApps(tempRoot, selected);
+            }
+            if (media) await BackupMedia(tempRoot);
+            Log(T("transfer_backup_done"));
+
+            var targetSerial = await WaitForSecondPhone(sourceSerial);
+
+            serial = targetSerial;
+            apps.Clear();
+            UpdateAppCount();
+            var model = (await adb.RunOn(targetSerial, "shell", "getprop", "ro.product.model")).Output.Trim();
+            var ver = (await adb.RunOn(targetSerial, "shell", "getprop", "ro.build.version.release")).Output.Trim();
+            deviceModel = model;
+            deviceDesc = $"{model} (Android {ver})";
+            devState = 2;
+            RenderDevice();
+            Log(T("transfer_restoring_to", deviceDesc));
+            try { await LoadMediaFolders(); } catch { }
+            await RefreshSummary(targetSerial);
+
+            await RestoreAllFromFolder(tempRoot);
+            Log(T("transfer_done"));
+        }
+        catch
+        {
+            cleanTemp = false;
+            Log(T("transfer_kept_backup", tempRoot));
+            throw;
+        }
+        finally
+        {
+            if (cleanTemp) { try { Directory.Delete(tempRoot, true); } catch { } }
+        }
+    }
+
+    /// منتظر می‌ماند تا گوشیِ دیگری (با سریال متفاوت از گوشی اول) وصل و تأیید شود.
+    async Task<string> WaitForSecondPhone(string excludeSerial)
+    {
+        Log(T("transfer_disconnect_first"));
+        bool warnedUnauth = false;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(1500, ct);
+            string output;
+            try { output = (await adb.Run("devices")).Output; } catch { continue; }
+
+            string? found = null, unauth = null;
+            foreach (var raw in output.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("*") || line.StartsWith("List of")) continue;
+                var parts = line.Split(new[] { '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2 || parts[0] == excludeSerial) continue;
+                if (parts[1] == "device") found ??= parts[0];
+                else if (parts[1] == "unauthorized") unauth ??= parts[0];
+            }
+            if (found != null) return found;
+            if (unauth != null && !warnedUnauth)
+            {
+                warnedUnauth = true;
+                Log(T("transfer_second_unauth"));
+            }
+        }
+    }
+
+    /// همان‌چیزهایی که در پوشه‌ی بکاپ هست را، بدون باز کردن پنجره‌ی انتخاب، مستقیم بازیابی می‌کند.
+    async Task RestoreAllFromFolder(string root)
+    {
+        var appsDir = Path.Combine(root, "apps");
+        var mediaDir = Path.Combine(root, "media");
+        bool hasC = File.Exists(Path.Combine(root, "contacts.json"));
+        bool hasS = File.Exists(Path.Combine(root, "sms.json"));
+
+        var appFiles = Directory.Exists(appsDir)
+            ? Directory.GetFiles(appsDir)
+                .Where(x => x.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) || x.EndsWith(".apks", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => Path.GetFileName(x), StringComparer.OrdinalIgnoreCase).ToList()
+            : new List<string>();
+        var mediaFolders = BackupMediaFolders(mediaDir);
+
+        if (hasC || hasS)
+        {
+            using var h = await ConnectHelper(false);
+            if (h == null)
+            {
+                Log(T("skip_contacts_sms"));
+                await PushForManualRestore(hasC ? Path.Combine(root, "contacts.json") : null, hasS ? Path.Combine(root, "sms.json") : null);
+            }
+            else
+            {
+                try
+                {
+                    if (hasC) await RestoreList(h, Path.Combine(root, "contacts.json"), "put_contacts", 200, T("contacts"));
+                    if (hasS) await RestoreSms(h, Path.Combine(root, "sms.json"));
+                }
+                finally { await h.StopAsync(); }
+            }
+        }
+        if (appFiles.Count > 0) await RestoreApps(appFiles);
+        if (mediaFolders.Count > 0) await RestoreMedia(mediaDir, mediaFolders);
     }
 }

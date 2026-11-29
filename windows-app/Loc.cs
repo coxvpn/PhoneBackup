@@ -299,6 +299,7 @@ public static class Loc
         ["summary_media"] = ("Photos/Videos", "عکس و فیلم"),
         ["summary_music"] = ("Music", "موزیک"),
         ["summary_apps_size"] = ("Apps", "برنامه‌ها"),
+        ["apps_selected_hint"] = ("{0} of {1} ticked in the app list above", "{0} از {1} در لیست برنامه‌های بالای صفحه تیک خورده"),
         ["backup_dlg_title"] = ("Choose what to back up", "انتخاب موارد بکاپ"),
         ["backup_dlg_header"] = ("Back up from: {0}", "بکاپ از: {0}"),
         ["btn_start_backup"] = ("Start backup", "شروع بکاپ"),
